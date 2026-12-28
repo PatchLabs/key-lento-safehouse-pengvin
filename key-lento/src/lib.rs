@@ -9,10 +9,10 @@
 
 use vise_bridge::{GenericViseMod, ViseBridgeSpec};
 
-struct JasonsHouseSpec;
+struct KeyLentoSpec;
 
-impl ViseBridgeSpec for JasonsHouseSpec {
-    const NAME: &'static str = "jasons-house";
+impl ViseBridgeSpec for KeyLentoSpec {
+    const NAME: &'static str = "key-lento";
 }
 
-pengvin_mod::declare_mod!(GenericViseMod<JasonsHouseSpec>);
+pengvin_mod::declare_mod!(GenericViseMod<KeyLentoSpec>);

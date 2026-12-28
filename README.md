@@ -34,7 +34,7 @@ the yard; without that mod they just don't appear.
 ## Disabling & removal
 
 The mod has no hotkeys. To turn it off, disable it in PengVIn's mod list (or set `ENABLED = false`
-at the top of `jasons-house/scripts/jasons_house_safehouse.luau`). To remove the script: disable
+at the top of `key-lento/scripts/key_lento_safehouse.luau`). To remove the script: disable
 it, **save**, quit, then run `./uninstall.sh`. The save edit is independent of the script — the
 game keeps the house as your property until you delete the save version the tool created (see
 [Own-JasonsHouse](#own-jasonshouse) below).
@@ -44,10 +44,10 @@ game keeps the house as your property until you delete the save version the tool
 Requires PengVIn with the `vise` mod installed and enabled.
 
 ```sh
-./install.sh          # builds if needed, copies into ~/.local/share/PengVIn/mods/jasons-house
+./install.sh          # builds if needed, copies into ~/.local/share/PengVIn/mods/key-lento
 ```
 
-PengVIn's Mod Browser installs only `jasons-house/` (the script) — the ownership tool is not part
+PengVIn's Mod Browser installs only `key-lento/` (the script) — the ownership tool is not part
 of a Browse install; run it from a clone of this repo.
 
 Run the ownership tool once (game closed), then load a **post-Chapter-1 save** and walk to Jason's
@@ -56,7 +56,7 @@ house (Key Lento, building centre ≈ X -2350, Y -5530).
 ## Build from source
 
 ```sh
-cargo build --profile quick   # produces target/quick/libjasons_house.so
+cargo build --profile quick   # produces target/quick/libkey_lento.so
 ```
 
 The workspace vendors its two build dependencies (`sdk/pengvin-mod`, `vise-bridge`), so it builds
@@ -89,13 +89,13 @@ is missing, the tool builds it from `tools/source/`, which needs a C compiler (`
 ## Repo layout
 
 ```
-Cargo.toml                  workspace root (sdk + vise-bridge + jasons-house)
+Cargo.toml                  workspace root (sdk + vise-bridge + key-lento)
 sdk/pengvin-mod/            vendored PengVIn mod ABI crate
 vise-bridge/                vendored VISE registration bridge crate
-jasons-house/
+key-lento/
   mod.toml                  PengVIn mod manifest (requires = ["vise"])
-  src/lib.rs                bridge (GenericViseMod, NAME = "jasons-house")
-  scripts/jasons_house_safehouse.luau   the mod: IPL restore + interior sets + yard disc golf
+  src/lib.rs                bridge (GenericViseMod, NAME = "key-lento")
+  scripts/key_lento_safehouse.luau   the mod: IPL restore + interior sets + yard disc golf
 tools/
   Own-JasonsHouse.py        save-ownership tool (estate flag + inventory property)
   jh-savepack, source/      GPL-3.0 save packer (decrypt/encrypt with your game exe)

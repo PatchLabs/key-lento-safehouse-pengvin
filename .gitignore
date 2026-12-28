@@ -3,7 +3,7 @@ __pycache__/
 *.pyc
 
 # build outputs — not shipped in the repo (install.sh builds them)
-/jasons-house/libjasons_house.so
+/key-lento/libkey_lento.so
 /tools/jh-savepack
 
 # the tool's runtime path memory (created on first interactive run)

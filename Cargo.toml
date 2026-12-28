@@ -3,7 +3,7 @@ resolver = "3"
 members = [
     "sdk/pengvin-mod",
     "vise-bridge",
-    "jasons-house",
+    "key-lento",
 ]
 
 [workspace.package]

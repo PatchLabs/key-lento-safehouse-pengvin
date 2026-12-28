@@ -2,6 +2,6 @@ name = "Key Lento Safehouse"
 version = "1.3.0"
 author = "PatchLabs"
 description = "Restores Jason's Key Lento house after the Chapter 1 fire: the VISE script clears the burnt-out look inside and out, and the repo's tools/Own-JasonsHouse.py hands the property back to your story save so the game's own safehouse system provides the map icon, bed and wardrobe. With the disc golf mod installed it also places a basket and a disc in the yard. The tool edits the save file — back it up first."
-library = "libjasons_house.so"
+library = "libkey_lento.so"
 requires = ["vise"]
 enabled = false
