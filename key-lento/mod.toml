@@ -1,5 +1,5 @@
 name = "Key Lento Safehouse"
-version = "1.4.0"
+version = "1.4.1"
 author = "PatchLabs (safehouse concept by extralifemike)"
 description = "Restores Jason's Key Lento house after the Chapter 1 fire: the VISE script clears the burnt-out look inside and out, and the repo's tools/Own-JasonsHouse.py hands the property back to your story save so the game's own safehouse system provides the map icon, bed and wardrobe. The tool edits the save file — back it up first."
 library = "libkey_lento.so"

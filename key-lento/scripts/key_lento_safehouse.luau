@@ -1,4 +1,4 @@
--- Key Lento Safehouse — v1.4.0 (restore build)
+-- Key Lento Safehouse — v1.4.1 (restore build)
 --
 -- An independent PengVIn/VISE implementation: after the Chapter 1 fire, Jason's Key Lento house
 -- is left burnt-out inside and out. This script restores the house's look — near the house it
@@ -13,6 +13,12 @@
 -- one-time status lines instead of spamming the VISE log. The IPL status readout (one line,
 -- once per session) shows which fire/intact IPLs the game actually has active, for verification.
 --
+-- v1.4.1: how a "visit" is tracked changed. There is no near/far boolean any more; the tick
+-- accumulates the time spent away from the house, and coming back after any absence counts as a
+-- fresh visit that re-arms the gate, the per-visit request memo and the announcements. Restore
+-- announcements are now driven by state transitions — a cycle that changes something right after
+-- one that didn't — instead of per-visit "told" flags, so the log stays quiet while the restore
+-- is simply being held in place and speaks again on the next genuine change.
 -- v1.4.0: the restore runs as three phases — burnt-look sweep, intact-look requests, interior
 -- set repair — over one flat entity-set plan; log lines go straight out (a cycle emits at most
 -- a handful of them, and cycles are 45 ticks apart). The disc-golf yard feature of earlier
@@ -125,13 +131,17 @@ end
 local statusLogged = false
 local burntSeen = false -- post-fire gate: a burnt/aftermath IPL has been seen active near the house;
                         -- the restore actions run only once/after it has, so a pre-fire save (which
-                        -- never arms those IPLs) is left untouched. Reset when you leave or a
-                        -- mission ends, so the next approach/mission needs fresh evidence.
-local intactAsked = {}  -- [name] = true — intact IPL already requested this approach; cleared
+                        -- never arms those IPLs) is left untouched. Re-armed on a fresh visit or a
+                        -- mission end, so the next approach/mission needs fresh evidence.
+local intactAsked = {}  -- [name] = true — intact IPL already requested this visit; cleared
                         -- whenever the burnt look returns or a mission ends, so a re-burnt house
                         -- gets its intact look back without leaving the area
 local heldForMission = false
-local toldExterior, toldInterior = false, false
+-- Announcement state: a cycle reports the exterior/interior restore only when it changes
+-- something right after a cycle that didn't (a 0 -> positive transition). That keeps the log to
+-- one line per restore episode with no per-visit flags; both go back to 0 on a fresh visit (see
+-- the tick) so a re-approach that actually changes something reports again.
+local lastExteriorChanges, lastInteriorRepaired = 0, 0
 
 -- One-time status readout: shows which fire/intact IPLs the game actually has active (and which
 -- name form resolves) — verification that doesn't depend on the visuals. Includes the
@@ -172,7 +182,7 @@ local function sweepBurnt()
     return evidence, removed
 end
 
--- Phase 2 — requests: ask for each intact IPL at most once per approach (intactAsked is
+-- Phase 2 — requests: ask for each intact IPL at most once per visit (intactAsked is
 -- cleared whenever the burnt look returns or a mission ends). A failed probe (nil) is left
 -- for a later cycle; only an explicit false is asked for.
 local function requestIntact()
@@ -225,8 +235,9 @@ local function restoreCycle()
     if heldForMission then
         heldForMission = false
         -- the mission's streaming may have re-burnt the house, dropped the intact IPLs, or
-        -- changed the state entirely: clear the per-approach memo and re-gate, so the next
-        -- cycle acts again only on fresh evidence of the burnt look
+        -- changed the state entirely: clear the per-visit memo and re-gate, so the next
+        -- cycle acts again only on fresh evidence of the burnt look. The announcement state is
+        -- left alone — the player never left, so a held restore is not re-announced.
         burntSeen, intactAsked = false, {}
         noteMsg("story mission over — resuming the restore")
     end
@@ -235,45 +246,50 @@ local function restoreCycle()
     if evidence then
         burntSeen = true
         -- the game re-armed the burnt look while we were nearby: the intact IPLs may have been
-        -- dropped with it, so forget the per-approach memo and re-request them in this same cycle
+        -- dropped with it, so forget the per-visit memo and re-request them in this same cycle
         intactAsked = {}
     end
     if not burntSeen then
         return -- pre-fire gate: no restore actions until the burnt look has actually been seen
     end
     local changes = removed + requestIntact()
-    if changes > 0 and not toldExterior then
+    if changes > 0 and lastExteriorChanges == 0 then
         noteMsg(string.format("house exterior restored (%d change(s)); keeping it that way while you are nearby", changes))
-        toldExterior = true
     end
+    lastExteriorChanges = changes
     local repaired = repairInterior()
-    if repaired > 0 and not toldInterior then
+    if repaired > 0 and lastInteriorRepaired == 0 then
         noteMsg(string.format("house interior restored (%d entity set(s) changed)", repaired))
-        toldInterior = true
     end
+    lastInteriorRepaired = repaired
 end
 
 -- ---------- main tick ----------
-local ticksNear, wasNear = 0, false
-noteMsg("v1.4.0 loaded. Walk to Jason's house (Key Lento, around " .. tostring(HOUSE[1]) .. ", "
+-- Visit tracking: rather than flipping a near/far boolean, the tick integrates the time spent
+-- away from the house into awayTime. Coming back after any absence (awayTime > 0) is a fresh
+-- visit: re-arm the gate, the per-visit request memo and the announcement state, so the next
+-- cycle acts on fresh evidence and reports again. While the player stays nearby awayTime stays
+-- 0, so nothing is re-armed and the held restore stays quiet.
+local ticksNear, awayTime = 0, 0
+noteMsg("v1.4.1 loaded. Walk to Jason's house (Key Lento, around " .. tostring(HOUSE[1]) .. ", "
     .. tostring(HOUSE[2]) .. ") in a save from the house storyline; the VISE log reports the restore.")
 
-vise.on_tick(function()
+vise.on_tick(function(dt: number)
     if not ENABLED then return end
     local x, y, z = playerPosition()
     if x == nil then return end
     local dx, dy, dz = x - HOUSE[1], y - HOUSE[2], z - HOUSE[3]
     if dx * dx + dy * dy + dz * dz > NEAR * NEAR then
-        if wasNear then
-            -- left the area: re-announce, re-gate and re-request on the next approach
-            toldExterior, toldInterior = false, false
-            burntSeen, intactAsked = false, {}
-            wasNear = false
-        end
+        awayTime += dt
         ticksNear = 0
         return
     end
-    wasNear = true
+    if awayTime > 0 then
+        -- fresh visit: re-gate, re-request and re-arm the announcements
+        burntSeen, intactAsked = false, {}
+        lastExteriorChanges, lastInteriorRepaired = 0, 0
+        awayTime = 0
+    end
     ticksNear += 1
     if ticksNear >= CHECK_EVERY then
         ticksNear = 0
