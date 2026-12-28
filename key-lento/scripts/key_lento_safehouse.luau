@@ -1,4 +1,4 @@
--- Key Lento Safehouse — v1.3.0 (restore build)
+-- Key Lento Safehouse — v1.3.1 (restore build)
 --
 -- An independent PengVIn/VISE implementation: after the Chapter 1 fire, Jason's Key Lento house
 -- is left burnt-out inside and out. This script restores the house's look — near the house it
@@ -10,10 +10,11 @@
 -- With the GTA VI disc golf mod installed it also asks its spawner plugin for a basket and a
 -- disc in the yard; without that mod they just don't appear.
 --
--- Safety: it holds off while a story mission is running, re-asserts the restore whenever the
--- game re-arms the burnt look (cell reload, fast travel, mission end), and logs one-time status
--- lines instead of spamming the VISE log. The IPL status readout (one line, once per session)
--- shows which fire/intact IPLs the game actually has active, for verification.
+-- Safety: it only acts once it has seen the burnt look active near the house (a pre-fire save
+-- is left untouched), holds off while a story mission is running, re-asserts the restore
+-- whenever the game re-arms the burnt look (cell reload, fast travel, mission end), and logs
+-- one-time status lines instead of spamming the VISE log. The IPL status readout (one line,
+-- once per session) shows which fire/intact IPLs the game actually has active, for verification.
 
 local ENABLED = true
 local SPAWN_YARD_GOLF = true -- yard basket + disc (needs the disc golf mod's spawner plugin)
@@ -131,6 +132,10 @@ end
 -- ---------- house restore ----------
 local iplStatusLogged = false
 local announcedOutside, announcedInside = false, false
+local burntSeen = false -- post-fire gate: a burnt/aftermath IPL has been seen active near the house;
+                        -- the restore actions run only once/after it has, so a pre-fire save (which
+                        -- never arms those IPLs) is left untouched. Reset when you leave or a
+                        -- mission ends, so the next approach/mission needs fresh evidence.
 local requestedRestored = {} -- [name] = true — restored IPL already requested this approach;
                              -- cleared whenever the burnt look returns or a mission ends, so a
                              -- re-burnt house gets its intact look back without leaving the area
@@ -146,9 +151,10 @@ local function restoreHouse()
     end
     if missionHeld then
         missionHeld = false
-        -- the mission's streaming may have re-burnt the house or dropped the restored IPLs:
-        -- clear the per-approach memo so the next cycle re-requests whatever is missing
-        requestedRestored = {}
+        -- the mission's streaming may have re-burnt the house, dropped the restored IPLs, or
+        -- changed the state entirely: clear the per-approach memo and re-gate, so the next
+        -- cycle acts again only on fresh evidence of the burnt look
+        burntSeen, requestedRestored = false, {}
         noteMsg("story mission over — resuming the restore")
     end
     -- one-time status readout so the log shows which fire/intact IPLs the game actually has
@@ -176,6 +182,7 @@ local function restoreHouse()
     local reburnt = false
     for _, burntName in ipairs(BURNT_IPLS) do
         if iplActive(burntName) then
+            burntSeen = true -- this cycle is evidence of the burnt look: opens the gate below
             setIplState(burntName, false)
             edits += 1
             reburnt = true
@@ -186,47 +193,52 @@ local function restoreHouse()
         -- dropped with it, so forget the per-approach memo and re-request them in this same cycle
         requestedRestored = {}
     end
-    -- Request each restored IPL at most once per approach (the memo is cleared above whenever
-    -- the burnt look returns or a mission ends). Unlike the motel's restore there is no
-    -- seen-burnt gate here: nothing is unlocked, every removal candidate is fire/broken-specific
-    -- and every request target is the area's own intact form — on a save where the house was
-    -- never burnt each action is a no-op or a harmless request, so the sweep can run ungated.
-    for _, restoredName in ipairs(RESTORED_IPLS) do
-        if not requestedRestored[restoredName] and iplActive(restoredName) == false then
-            setIplState(restoredName, true)
-            requestedRestored[restoredName] = true
-            edits += 1
-        end
-    end
-    if edits > 0 and not announcedOutside then
-        noteMsg(string.format("house exterior restored (%d change(s)); keeping it that way while you are nearby", edits))
-        announcedOutside = true
-    end
-    -- Interior: once the house interior has streamed in (ready), put its entity sets the way
-    -- they were before the fire.
-    local interiorId = runNative("INTERIOR::GET_INTERIOR_AT_COORDS", "v3->i32", HOUSE[1], HOUSE[2], HOUSE[3])
-    if not interiorId or interiorId == 0 then
-        return
-    end
-    if runNative("INTERIOR::IS_INTERIOR_READY", "i32->b", interiorId) ~= true then
-        return
-    end
-    local repaired = 0
-    for index = 1, #ALL_SETS do
-        local setHash = ALL_SETS[index]
-        local active = runNative("INTERIOR::IS_INTERIOR_ENTITY_SET_ACTIVE", "i32,u32->b", interiorId, tonumber(setHash))
-        if active ~= nil and active ~= SET_WANT[setHash] then
-            if SET_WANT[setHash] then
-                runNative("INTERIOR::ACTIVATE_INTERIOR_ENTITY_SET", "i32,u32,i32,b->", interiorId, tonumber(setHash), 0, false)
-            else
-                runNative("INTERIOR::DEACTIVATE_INTERIOR_ENTITY_SET", "i32,u32,b->", interiorId, tonumber(setHash), false)
+    -- Post-fire gate: the restore actions (intact IPL requests + interior set repairs) run only
+    -- once a burnt/aftermath IPL has actually been seen active near the house — the removal
+    -- sweep above is the sensor. The game may not have streamed the burnt look yet, so keep
+    -- re-checking every cycle until it has. On a pre-fire save those IPLs never go active, so
+    -- the script stays inert there instead of requesting intact forms or touching interior
+    -- sets the story hasn't damaged.
+    if burntSeen then
+        -- Request each restored IPL at most once per approach (the memo is cleared above
+        -- whenever the burnt look returns or a mission ends).
+        for _, restoredName in ipairs(RESTORED_IPLS) do
+            if not requestedRestored[restoredName] and iplActive(restoredName) == false then
+                setIplState(restoredName, true)
+                requestedRestored[restoredName] = true
+                edits += 1
             end
-            repaired += 1
         end
-    end
-    if repaired > 0 and not announcedInside then
-        noteMsg(string.format("house interior restored (%d entity set(s) changed)", repaired))
-        announcedInside = true
+        if edits > 0 and not announcedOutside then
+            noteMsg(string.format("house exterior restored (%d change(s)); keeping it that way while you are nearby", edits))
+            announcedOutside = true
+        end
+        -- Interior: once the house interior has streamed in (ready), put its entity sets the way
+        -- they were before the fire.
+        local interiorId = runNative("INTERIOR::GET_INTERIOR_AT_COORDS", "v3->i32", HOUSE[1], HOUSE[2], HOUSE[3])
+        if not interiorId or interiorId == 0 then
+            return
+        end
+        if runNative("INTERIOR::IS_INTERIOR_READY", "i32->b", interiorId) ~= true then
+            return
+        end
+        local repaired = 0
+        for index = 1, #ALL_SETS do
+            local setHash = ALL_SETS[index]
+            local active = runNative("INTERIOR::IS_INTERIOR_ENTITY_SET_ACTIVE", "i32,u32->b", interiorId, tonumber(setHash))
+            if active ~= nil and active ~= SET_WANT[setHash] then
+                if SET_WANT[setHash] then
+                    runNative("INTERIOR::ACTIVATE_INTERIOR_ENTITY_SET", "i32,u32,i32,b->", interiorId, tonumber(setHash), 0, false)
+                else
+                    runNative("INTERIOR::DEACTIVATE_INTERIOR_ENTITY_SET", "i32,u32,b->", interiorId, tonumber(setHash), false)
+                end
+                repaired += 1
+            end
+        end
+        if repaired > 0 and not announcedInside then
+            noteMsg(string.format("house interior restored (%d entity set(s) changed)", repaired))
+            announcedInside = true
+        end
     end
 end
 
@@ -272,7 +284,7 @@ end
 
 -- ---------- main tick ----------
 local sinceCheck, wasInsideHouse = 0, false
-noteMsg("v1.3.0 loaded. Walk to Jason's house (Key Lento, around " .. tostring(HOUSE[1]) .. ", "
+noteMsg("v1.3.1 loaded. Walk to Jason's house (Key Lento, around " .. tostring(HOUSE[1]) .. ", "
     .. tostring(HOUSE[2]) .. ") in a save from the house storyline; the VISE log reports the restore.")
 
 vise.on_tick(function(dt: number)
@@ -298,9 +310,9 @@ vise.on_tick(function(dt: number)
             restoreHouse()
         end
     elseif wasInsideHouse then
-        -- left the area: re-announce and re-request on the next approach
+        -- left the area: re-announce, re-gate and re-request on the next approach
         announcedOutside, announcedInside = false, false
-        requestedRestored = {}
+        burntSeen, requestedRestored = false, {}
         wasInsideHouse = false
     end
 end)

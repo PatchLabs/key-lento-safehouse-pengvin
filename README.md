@@ -36,7 +36,7 @@ the yard; without that mod they just don't appear.
 The mod has no hotkeys. To turn it off, disable it in PengVIn's mod list (or set `ENABLED = false`
 at the top of `key-lento/scripts/key_lento_safehouse.luau`). To remove the script: disable
 it, **save**, quit, then run `./uninstall.sh`. The save edit is independent of the script — the
-game keeps the house as your property until you delete the save version the tool created (see
+game keeps the house as your property until you restore the backup the tool took (see
 [Own-JasonsHouse](#own-jasonshouse) below).
 
 ## Install
@@ -79,12 +79,13 @@ python3 tools/Own-JasonsHouse.py --yes      # newest save that doesn't own the h
 
 **Safe and reversible:** the game must be closed; it backs up every save first
 (`~/Documents/JasonsHouse-backups/`), decrypts with `jh-savepack` (using your own
-`game_scarlett_master.exe`), and writes the result as a NEW version next to the old one — delete
-that folder (or restore the backup) to undo. The tool is an independent implementation; the save
-packer is this repo's Linux C port of the GPL-3.0 packer base from Jason's House
-(`tools/LICENSE-GPL-3.0.txt`; `tools/source/` holds the `jh-savepack` C source). If `jh-savepack`
-is missing, the tool builds it from `tools/source/`, which needs a C compiler (`cc`, `gcc` or
-`clang`).
+`game_scarlett_master.exe`), and writes the result as a NEW version next to the old one. To undo,
+restore that backup — don't delete the version folders by hand: PengVIn prunes older versions on
+launch, so removing the new folder after a launch can empty the save slot. The tool is an
+independent implementation; the save packer is this repo's Linux C port of the GPL-3.0 packer base
+from Jason's House (`tools/LICENSE-GPL-3.0.txt`; `tools/source/` holds the `jh-savepack` C source).
+If `jh-savepack` is missing, the tool builds it from `tools/source/`, which needs a C compiler
+(`cc`, `gcc` or `clang`).
 
 ## Repo layout
 

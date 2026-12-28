@@ -367,12 +367,17 @@ def row_table_anchor(inventory_text):
 
 def find_list(text, key, start=0):
     """Indices just inside the '[' ... ']' of the array stored under "key":.
-    Raises KeyError when the column is absent."""
+    Raises KeyError when the column is absent or its '[' / ']' are missing,
+    so a malformed save is rejected instead of being mis-sliced."""
     anchor = text.find(f'"{key}":', start)
     if anchor == -1:
         raise KeyError(key)
     opening = text.find('[', anchor)
+    if opening == -1:
+        raise KeyError(key)
     closing = text.find(']', opening)
+    if closing == -1:
+        raise KeyError(key)
     return opening + 1, closing
 
 
@@ -498,6 +503,7 @@ def apply_house_edit(input_jsav, output_jsav):
         guids = column_rows(inv, GUID_COL, anchor)
         items = column_rows(inv, ITEM_COL, anchor)
         slot_rows = column_rows(inv, SLOT_COL, anchor)
+        item_refs = column_rows(inv, ITEMS_COL, anchor)
         extra_lengths = {key: len(column_rows(inv, key, anchor))
                          for key in (PARENT_COL, QTY_COL, FLAG_COL)}
     except KeyError as missing:
@@ -505,6 +511,21 @@ def apply_house_edit(input_jsav, output_jsav):
     lengths = [len(guids), len(items), len(slot_rows), *extra_lengths.values()]
     if len(set(lengths)) != 1:
         abort('inventory column lengths disagree')
+    # ITEMS_COL is not row-aligned: it is an allocation-ordered list of
+    # (row << 4) | slot references, so a row holding several item slots appears
+    # once per slot and its length differs from the row count (844 entries over
+    # 738 rows in a real save). A length comparison would reject every valid
+    # save; check instead that every entry points at a row that exists.
+    n_rows = len(guids)
+    for position, ref in enumerate(item_refs):
+        try:
+            row = int(ref) >> 4
+        except ValueError:
+            abort(f'ITEMS_COL entry {position} ({ref!r}) is not a row reference - '
+                  'the save layout is not recognized')
+        if not 0 <= row < n_rows:
+            abort(f'ITEMS_COL entry {position} references row {row}, but the inventory '
+                  f'has only {n_rows} rows - the save layout is not recognized')
 
     owns_house = any(item_id == HOUSE_PROPERTY and slot_id == SLOTID_PROPERTY
                      for item_id, slot_id in zip(items, slot_rows))
@@ -551,32 +572,36 @@ def apply_house_edit(input_jsav, output_jsav):
         # the property under property_storage, the parking container under the
         # property, the garage under the parking container. The parents pool
         # lists the new rows in that order.
-        parent_pool = column_rows(inv, PARENTS_COL, anchor)
-        storage_text = str(storage_guid)
-        if storage_text in parent_pool:
-            property_parent = parent_pool.index(storage_text)
-            next_free = len(parent_pool)
-        else:
-            inv = push_value(inv, PARENTS_COL, storage_text, anchor)
-            property_parent = len(parent_pool)
-            next_free = property_parent + 1
-        parking_parent, garage_parent = next_free, next_free + 1
-        for fresh in fresh_ids:
-            inv = push_value(inv, PARENTS_COL, str(fresh), anchor)
-        first_row = len(guids)
-        new_rows = (
-            (house_guid, property_parent, HOUSE_PROPERTY, SLOTID_PROPERTY),
-            (parking_guid, parking_parent, PARKING_CONTAINER, PARKING_SLOT),
-            (garage_guid, garage_parent, GARAGE_CONTAINER, GARAGE_SLOT),
-        )
-        for position, (guid, parent, item_id, slot_id) in enumerate(new_rows):
-            inv = push_value(inv, GUID_COL, str(guid), anchor)
-            inv = push_value(inv, PARENT_COL, str(parent), anchor)
-            inv = push_value(inv, ITEM_COL, item_id, anchor)
-            inv = push_value(inv, SLOT_COL, slot_id, anchor)
-            inv = push_value(inv, QTY_COL, '1', anchor)
-            inv = push_value(inv, FLAG_COL, 'false', anchor)
-            inv = push_value(inv, ITEMS_COL, str(((first_row + position) << 4) | 1), anchor)
+        try:
+            parent_pool = column_rows(inv, PARENTS_COL, anchor)
+            storage_text = str(storage_guid)
+            if storage_text in parent_pool:
+                property_parent = parent_pool.index(storage_text)
+                next_free = len(parent_pool)
+            else:
+                inv = push_value(inv, PARENTS_COL, storage_text, anchor)
+                property_parent = len(parent_pool)
+                next_free = property_parent + 1
+            parking_parent, garage_parent = next_free, next_free + 1
+            for fresh in fresh_ids:
+                inv = push_value(inv, PARENTS_COL, str(fresh), anchor)
+            first_row = len(guids)
+            new_rows = (
+                (house_guid, property_parent, HOUSE_PROPERTY, SLOTID_PROPERTY),
+                (parking_guid, parking_parent, PARKING_CONTAINER, PARKING_SLOT),
+                (garage_guid, garage_parent, GARAGE_CONTAINER, GARAGE_SLOT),
+            )
+            for position, (guid, parent, item_id, slot_id) in enumerate(new_rows):
+                inv = push_value(inv, GUID_COL, str(guid), anchor)
+                inv = push_value(inv, PARENT_COL, str(parent), anchor)
+                inv = push_value(inv, ITEM_COL, item_id, anchor)
+                inv = push_value(inv, SLOT_COL, slot_id, anchor)
+                inv = push_value(inv, QTY_COL, '1', anchor)
+                inv = push_value(inv, FLAG_COL, 'false', anchor)
+                inv = push_value(inv, ITEMS_COL, str(((first_row + position) << 4) | 1), anchor)
+        except KeyError as missing:
+            abort(f'the inventory text has no {missing.args[0]!r} column, or its array '
+                  'is malformed - the save layout is not recognized')
         sections[inv_index] = inv
         changes.append('inventory rows added for the house property, its parking container '
                        'and its garage')
@@ -644,17 +669,26 @@ def own_process_tree():
 def running_game_process():
     """Return the command line of a running game process, or None. Any
     process whose command line mentions the game executable or VODKA counts,
-    except this tool's own process tree."""
+    except this tool's own process tree. On Linux the title also comes up
+    through PengVIn as 'pengvin title ...' (a memfd handoff, so the game
+    executable name appears nowhere in that argv) or 'pengvin run ...';
+    those count too. 'pengvin gui' alone is the mod browser, not the game,
+    and does not count."""
     mine = own_process_tree()
     for proc in Path('/proc').iterdir():
         if not proc.name.isdigit() or int(proc.name) in mine:
             continue
         try:
-            blob = (proc.joinpath('cmdline').read_bytes().decode('utf-8', 'replace') + ' ' +
-                    proc.joinpath('comm').read_text(encoding='utf-8', errors='replace')).lower()
+            raw = proc.joinpath('cmdline').read_bytes()
+            comm = proc.joinpath('comm').read_text(encoding='utf-8', errors='replace')
         except OSError:
             continue
+        argv = [part for part in raw.decode('utf-8', 'replace').split('\0') if part]
+        blob = (' '.join(argv) + ' ' + comm).lower()
         if 'game_scarlett_master' in blob or 'vodka' in blob:
+            return blob.strip()
+        if (len(argv) >= 2 and argv[0].rsplit('/', 1)[-1].lower() == 'pengvin'
+                and argv[1].lower() in ('title', 'run')):
             return blob.strip()
     return None
 
@@ -840,9 +874,11 @@ def main():
         staging = None
         say('')
         say(f"Finished. {s['name']} now owns Jason's House. New version: {final}")
-        say(f"Start the game and load '{s['title']}'. To undo, delete the new folder "
-            f"{final.name} - version {s['ver'].name} is untouched -")
-        say(f'or restore the backup from {backup}.')
+        say(f"Start the game and load '{s['title']}'. To undo, restore the backup taken "
+            f'at {backup}.')
+        say("(Don't delete the version folders by hand: PengVIn prunes older save versions "
+            f'when it launches, so deleting the new folder {final.name} after a launch '
+            'can leave the save slot empty.)')
     finally:
         # Success, abort() or an exception: leave no debris behind - the work
         # folder (unless --keep-work) and the staging folder, if we died before
