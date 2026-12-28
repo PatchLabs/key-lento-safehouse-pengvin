@@ -1,12 +1,12 @@
-# Jason's House Safehouse — PengVIn port (Linux)
+# Key Lento Safehouse — PengVIn port (Linux)
 
 > **Chapter 1 spoilers.** This mod restores Jason's Key Lento house to how it was before the
 > Chapter 1 fire and makes it a working safehouse again. If you have not finished Chapter 1, stop
 > here.
 
-Restores Jason's Key Lento house as a working safehouse after the Chapter 1 fire, on Linux through
-[PengVIn](https://radicle.network/nodes/iris.radicle.network/rad%3Az2K8fticzSEZb5PF9YDFk2GHY3V3b) and
-[VISE](https://github.com/letilav0/VISE) (the Luau scripting runtime).
+Key Lento Safehouse restores Jason's Key Lento house as a working safehouse after the Chapter 1
+fire, on Linux through [PengVIn](https://radicle.network/nodes/iris.radicle.network/rad%3Az2K8fticzSEZb5PF9YDFk2GHY3V3b)
+and [VISE](https://github.com/letilav0/VISE) (the Luau scripting runtime).
 
 In a post-Chapter-1 save the house is burnt-out and no longer a safehouse. Two pieces work
 together: the script clears the burnt-out look inside and out, while the ownership tool hands the

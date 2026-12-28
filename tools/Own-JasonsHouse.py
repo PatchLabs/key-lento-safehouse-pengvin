@@ -2,7 +2,8 @@
 """Own-JasonsHouse.py -- hand Jason's Key Lento house back as an owned
 safehouse property for GTA VI story saves on Linux under PengVIn.
 
-Part of "Jason's House - A Post-Chapter 1 Safehouse".
+Part of Key Lento Safehouse, an independent implementation of Jason's House,
+the post-Chapter 1 safehouse concept by extralifemike (see THIRD-PARTY.md).
 GPL-3.0-or-later (see LICENSE at the repository root).
 
 This file is original work: the code, the comments and every message below

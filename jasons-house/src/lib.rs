@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Jason's House safehouse: the PengVIn package for Linux.
+//! Key Lento Safehouse: the PengVIn package for Linux.
 //!
 //! The mod itself is the Luau script in `scripts/`, which VISE (the script host mod) stages and runs.
 //! This library is only the bridge that tells VISE where the script folder is: there is no native

@@ -1,4 +1,4 @@
--- Jason's House Safehouse — v1.3.0 (restore build)
+-- Key Lento Safehouse — v1.3.0 (restore build)
 --
 -- An independent PengVIn/VISE implementation: after the Chapter 1 fire, Jason's Key Lento house
 -- is left burnt-out inside and out. This script restores the house's look — near the house it
@@ -76,7 +76,7 @@ for _, h in ipairs(ACTIVE_SETS) do SET_WANT[h] = true end
 -- ---------- native helpers ----------
 -- Log lines are buffered and flushed a few per tick (see the on_tick drain) so a burst of
 -- restore messages never floods the VISE log in one frame.
-local LOG_PREFIX = "Jason's House: "
+local LOG_PREFIX = "Key Lento Safehouse: "
 local LOG_FLUSH_PER_TICK = 8 -- max buffered lines on_tick flushes per tick
 local logBuffer = {}
 local function noteMsg(text)

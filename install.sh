@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install the Jason's House safehouse mod into PengVIn's mods folder.
+# Install the Key Lento Safehouse mod into PengVIn's mods folder.
 set -e
 cd "$(dirname "$0")"
 
@@ -31,4 +31,4 @@ if [ -f "$STATE" ]; then
 fi
 
 echo "==> installed. Start the game, load a post-Chapter-1 save and walk to Jason's house (Key Lento)."
-echo "    VISE log lines start with 'Jason's House:'."
+echo "    VISE log lines start with 'Key Lento Safehouse:'."

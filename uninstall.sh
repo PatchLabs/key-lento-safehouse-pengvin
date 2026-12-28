@@ -1,5 +1,5 @@
 #!/bin/sh
-# Remove the Jason's House safehouse mod from PengVIn's mods folder.
+# Remove the Key Lento Safehouse mod from PengVIn's mods folder.
 #
 # The mod has no hotkeys. For a clean removal: disable the mod in PengVIn's mod list (or set
 # ENABLED = false in its script), SAVE in game, quit, then run this.
