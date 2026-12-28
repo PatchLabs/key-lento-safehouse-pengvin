@@ -1,0 +1,10 @@
+/target
+__pycache__/
+*.pyc
+
+# build outputs — not shipped in the repo (install.sh builds them)
+/jasons-house/libjasons_house.so
+/tools/jh-savepack
+
+# the tool's runtime path memory (created on first interactive run)
+/tools/jasons-house-tool-paths.json

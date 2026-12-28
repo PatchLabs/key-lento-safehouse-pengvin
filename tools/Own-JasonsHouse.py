@@ -1,0 +1,856 @@
+#!/usr/bin/env python3
+"""Own-JasonsHouse.py -- hand Jason's Key Lento house back as an owned
+safehouse property for GTA VI story saves on Linux under PengVIn.
+
+Part of "Jason's House - A Post-Chapter 1 Safehouse".
+GPL-3.0-or-later (see LICENSE at the repository root).
+
+This file is original work: the code, the comments and every message below
+were written for this tool. What it reuses are facts about the game's save
+files -- the JSAV container layout, the inventory section and its column
+keys, the property and estate identifiers -- documented by the community
+save-format research lineage and the upstream author's research (see
+THIRD-PARTY.md). The one external component it drives is jh-savepack
+(GPL-3.0), the decrypt/encrypt helper credited in THIRD-PARTY.md.
+
+Changes made to the save you pick — and nothing else:
+  1. Gives Lucia the house as an owned inventory property, exactly as every
+     Chapter 1 save has it: property id 0x85e736e9 placed under the
+     property_storage container, with its parking container 0x29a5f3a0
+     hanging below the property and its garage 0xb614395b below the parking
+     container — three rows in total.
+  2. Sets the ownership bit (0x67d26872) inside the house's estate entry
+     (0x4fdf20e8) from off (0) to on (1), as in Chapter 1, turning the
+     burnt-out-after-the-fire state into "owned". The estate column
+     0x8c060170 (which is 1) stays as it is.
+
+It only edits a save genuinely in the post-Chapter 1 state (the estate entry
+still carrying the burnt-out flag 0). On any other save it stops with a clear
+message and writes nothing.
+
+How it stays safe:
+  * The save is decrypted and re-encrypted by jh-savepack, a GPL-3.0 C port of
+    the save packer (built from tools/source/ next to this tool if needed). It
+    runs the game_scarlett_master.exe already on this machine — no separate
+    save editor is involved.
+  * A full backup of every save is taken before anything is touched.
+  * The edited save is published as a NEW version folder (v<N+1>) built in a
+    hidden staging folder and renamed into place only after its checksum
+    passes, so the previous version stays on disk and a failed run leaves no
+    half-written version behind.
+
+Usage:
+  python3 Own-JasonsHouse.py                  # list your saves, pick one
+  python3 Own-JasonsHouse.py --slot SARC0012  # give the house in that slot
+  python3 Own-JasonsHouse.py --yes            # newest save without the house
+Options: --game <exe-or-folder>, --data <folder with 7952987A/saves inside>,
+         --packer <jh-savepack>, --keep-work, --yes (non-interactive).
+"""
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+from datetime import datetime
+from pathlib import Path
+
+# ---------------------------------------------------------------------------
+# Save-format facts.
+#
+# The identifiers and layout constants below describe the GTA VI (VODKA) save
+# container and inventory. They are facts about the game's files, documented
+# by the community save-format research lineage and the upstream author's
+# research (see THIRD-PARTY.md); none of them comes from another project's
+# tool code.
+# ---------------------------------------------------------------------------
+
+TITLE_ID = '7952987A'            # PengVIn title id; saves live under <data>/<id>/saves
+GAME_EXE_NAME = 'game_scarlett_master.exe'
+MASK32 = 0xFFFFFFFF
+
+INV_SECTION_HASH = 3556088414    # hash of the inventory section inside a JSAV
+
+HOUSE_PROPERTY = '2246522601'          # 0x85e736e9 -- Jason's Key Lento house property
+SLOTID_PROPERTY = '3919519363'         # 0xe99f1e83 -- slotid_property container
+PROPERTY_STORAGE = '3134384386'        # 0xbad2e902 -- property_storage container
+PARKING_CONTAINER = '698741664'        # 0x29a5f3a0 -- the house's parking container
+PARKING_SLOT = '3148509855'            # 0xbbaa729f -- slot id of the parking container
+GARAGE_CONTAINER = '3054778715'        # 0xb614395b -- the house's garage
+GARAGE_SLOT = '1220699669'             # 0x48c26615 -- slot id of the garage
+
+INV_LIST_KEY = '$0x789bdd41'          # inventory list
+MAIN_LIST_KEY = '$0xfc8f2620'         # inventory main list (the row table)
+GUID_COL = '$0xb4bfeab1'
+PARENT_COL = '$0xc5730137'
+ITEM_COL = '$0xbe8e255c'
+SLOT_COL = '$0x12ae4287'
+QTY_COL = '$0xe3fead7a'
+FLAG_COL = '$0x63b44f39'
+ITEMS_COL = '$0xabb1e011'
+PARENTS_COL = '$0xd558e4da'
+
+# The house's estate entry, in each state we care about. Flag 0 is the
+# post-fire state (the house burnt out, no longer a safehouse); flag 1 is the
+# Chapter 1 owned state.
+ESTATE_KEY = '"$key":"0x4fdf20e8"'                        # any state
+ESTATE_BURNT = '{"$key":"0x4fdf20e8","$0x67d26872":0,'    # burnt-out state (flag 0)
+ESTATE_BURNT_OLD = '{"$key":"0x4fdf20e8","$0x67d26872":0,"$0x8c060170":1}'
+ESTATE_BURNT_NEW = '{"$key":"0x4fdf20e8","$0x67d26872":1,"$0x8c060170":1}'
+
+# A freshly allocated row id is placed this far above the highest id seen in
+# the id pools, so it cannot collide with anything the game has written.
+ID_GAP = 1000
+
+DIGITS = frozenset('0123456789')
+
+
+def say(msg):
+    print(msg)
+
+
+def abort(reason):
+    print()
+    print(f'ABORTED: {reason}', file=sys.stderr)
+    print('Your save files were not touched.')
+    sys.exit(1)
+
+
+def typed_number(text, limit):
+    """Parse a typed menu number (1..limit) into a 0-based index, or None."""
+    if not text.isascii() or not text.isdigit():
+        return None
+    number = int(text)
+    return number - 1 if 1 <= number <= limit else None
+
+
+def read_u32(buf, offset):
+    return struct.unpack_from('<I', buf, offset)[0]
+
+# ---------------------------------------------------------------------------
+# Where things live on this machine.
+# ---------------------------------------------------------------------------
+
+TOOL_DIR = Path(__file__).resolve().parent
+PATHS_MEMORY_FILE = TOOL_DIR / 'jasons-house-tool-paths.json'
+
+
+def load_remembered():
+    """The data/game paths remembered by an earlier run, or None."""
+    try:
+        return json.loads(PATHS_MEMORY_FILE.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+
+
+def data_dirs_with_saves():
+    """Data folders holding GTA VI saves, most recently saved first. A folder
+    qualifies when <folder>/7952987A/saves exists. Paths remembered from an
+    earlier run are considered too."""
+    hits = []
+    already = set()
+
+    def note(candidate):
+        if not candidate.exists():
+            return
+        resolved = candidate.resolve()
+        if resolved in already:
+            return
+        if not (resolved / TITLE_ID / 'saves').is_dir():
+            return
+        already.add(resolved)
+        newest = 0.0
+        for save_file in (resolved / TITLE_ID / 'saves').rglob('*'):
+            try:
+                if save_file.is_file():
+                    newest = max(newest, save_file.stat().st_mtime)
+            except OSError:
+                pass
+        hits.append((resolved, newest))
+
+    remembered = load_remembered()
+    if remembered and remembered.get('data'):
+        note(Path(str(remembered['data']).replace('\\', os.sep)))
+
+    share = Path.home() / '.local' / 'share'
+    if share.is_dir():
+        for app_dir in sorted(share.iterdir()):
+            if not app_dir.is_dir():
+                continue
+            nested = app_dir / 'saves'
+            note(nested if (nested / TITLE_ID / 'saves').is_dir() else app_dir)
+
+    hits.sort(key=lambda item: -item[1])
+    return hits
+
+
+def game_path_from_config():
+    """The game path recorded in PengVIn's config.toml, if any."""
+    try:
+        text = (Path.home() / '.config' / 'PengVIn' / 'config.toml').read_text(encoding='utf-8')
+    except OSError:
+        return None
+    for line in text.splitlines():
+        found = re.match(r'\s*game\s*=\s*"([^"]+)"', line)
+        if found:
+            return found.group(1)
+    return None
+
+
+def resolve_game_exe(spec):
+    """Turn a path or folder into the game executable path, or None."""
+    if not spec:
+        return None
+    p = Path(spec)
+    if p.is_dir():
+        p = p / GAME_EXE_NAME
+    return p if p.is_file() else None
+
+
+# ---------------------------------------------------------------------------
+# The story save slots.
+# ---------------------------------------------------------------------------
+
+def version_number(name):
+    """The N of a 'vN' folder name, or None when the name is not one (v0 does
+    not count)."""
+    if len(name) < 2 or name[0] != 'v' or name[1] not in '123456789':
+        return None
+    if any(char not in DIGITS for char in name[1:]):
+        return None
+    return int(name[1:])
+
+
+def parse_version_dir(name):
+    """Split a slot-folder child name into (version number, staged flag):
+    'v17' -> (17, False), 'v17.new' -> (17, True), anything else -> None."""
+    staged = name.endswith('.new')
+    number = version_number(name[:-4] if staged else name)
+    if number is None:
+        return None
+    return number, staged
+
+
+def is_slot_name(text):
+    """True for story slot ids like SARC0012."""
+    return len(text) == 8 and text.startswith('SARC') and all(c in DIGITS for c in text[4:])
+
+
+def read_manifest(path):
+    """A save manifest is a sequence of length-prefixed UTF-8 strings; return
+    the strings, or None if the file is truncated."""
+    data = path.read_bytes()
+    total = len(data)
+    names = []
+    position = 0
+    while total - position >= 4:
+        (length,) = struct.unpack_from('<I', data, position)
+        position += 4
+        if position + length > total:
+            return None
+        names.append(data[position:position + length].decode('utf-8', 'replace'))
+        position += length
+    return names
+
+
+def list_save_slots(saves_root):
+    """Every story slot under <saves_root>/<user>/<container>/<slot>/, described
+    by its newest usable version."""
+    found = []
+    for user in sorted(p for p in saves_root.iterdir() if p.is_dir()):
+        for container in sorted(p for p in user.iterdir() if p.is_dir()):
+            for slot_dir in sorted(p for p in container.iterdir() if p.is_dir()):
+                versions = [d for d in slot_dir.iterdir()
+                            if d.is_dir() and (parsed := parse_version_dir(d.name)) and not parsed[1]]
+                versions.sort(key=lambda d: -parse_version_dir(d.name)[0])
+                for version in versions:
+                    manifest_file = version / 'manifest'
+                    if not manifest_file.is_file():
+                        continue
+                    names = read_manifest(manifest_file)
+                    if not names or len(names) < 4 or not is_slot_name(names[0]):
+                        break
+                    blobs = names[2:]
+                    if 'Save Game Data' not in blobs or 'Save Game Header' not in blobs:
+                        break
+                    data_blob = str(blobs.index('Save Game Data'))
+                    header_blob = str(blobs.index('Save Game Header'))
+                    data_file = version / data_blob
+                    header_file = version / header_blob
+                    if not data_file.is_file() or not header_file.is_file():
+                        break
+                    header = data_file.read_bytes()[:0x170]
+                    if header[:4] != b'ASAV':
+                        break
+                    title = header[0x28:0x128].decode('utf-16-le', 'replace').split('\0')[0]
+                    percent = struct.unpack_from('<f', header, 0x158)[0]
+                    timestamp = struct.unpack_from('<Q', header, 0x20)[0]
+                    found.append(dict(
+                        name=names[0], title=title, pct=percent,
+                        time=datetime.fromtimestamp(timestamp),
+                        dir=slot_dir, ver=version, n=parse_version_dir(version.name)[0],
+                        data=data_blob, head=header_blob, manifest=names))
+                    break
+    found.sort(key=lambda s: s['name'])
+    return found
+
+
+# ---------------------------------------------------------------------------
+# jh-savepack: the GPL-3.0 decrypt/encrypt helper.
+# ---------------------------------------------------------------------------
+
+def find_packer(spec):
+    """Locate the jh-savepack binary, building it from source/ if necessary."""
+    if spec:
+        p = Path(spec)
+        if p.is_file() and os.access(p, os.X_OK):
+            return p
+        abort(f'jh-savepack not found at {spec}')
+    local = TOOL_DIR / 'jh-savepack'
+    if local.is_file() and os.access(local, os.X_OK):
+        return local
+    on_path = shutil.which('jh-savepack')
+    if on_path:
+        return Path(on_path)
+    source = TOOL_DIR / 'source'
+    if (source / 'jh_savepack.c').is_file() and (source / 'jh_call_x64.S').is_file():
+        for compiler in ('cc', 'gcc', 'clang'):
+            if shutil.which(compiler):
+                say(f'Building jh-savepack with {compiler} ...')
+                result = subprocess.run(
+                    [compiler, '-O2', '-o', str(local),
+                     str(source / 'jh_savepack.c'), str(source / 'jh_call_x64.S')],
+                    capture_output=True, text=True)
+                if result.returncode == 0:
+                    os.chmod(local, 0o755)
+                    return local
+                abort(f'{compiler} could not build jh-savepack: {result.stderr.strip()[:400]}')
+    abort('jh-savepack is missing (looked for ./jh-savepack, on PATH, and source/ to build '
+          'from). Build it with: cc -O2 -o jh-savepack source/jh_savepack.c source/jh_call_x64.S')
+
+
+def run_packer(packer, args, must_succeed=True):
+    """Run jh-savepack and interpret its result. The packer prints a JSON line
+    with an 'ok' field; that field wins over the exit code."""
+    result = subprocess.run([str(packer), *args], capture_output=True, text=True)
+    text = (result.stdout + result.stderr).strip()
+    ok = result.returncode == 0
+    try:
+        ok = bool(json.loads(result.stdout.strip().splitlines()[-1]).get('ok'))
+    except Exception:
+        pass
+    if not ok and must_succeed:
+        abort('jh-savepack reported failure: ' + text)
+    return ok, text
+
+
+# ---------------------------------------------------------------------------
+# Reading a save's house state (without changing it).
+# ---------------------------------------------------------------------------
+
+def row_table_anchor(inventory_text):
+    """Where the main row table of the inventory begins (right after the
+    inventory list). Raises KeyError when either wrapper is missing."""
+    list_at = inventory_text.find(f'"{INV_LIST_KEY}":')
+    if list_at == -1:
+        raise KeyError(INV_LIST_KEY)
+    table_at = inventory_text.find(f'"{MAIN_LIST_KEY}":', list_at + 1)
+    if table_at == -1:
+        raise KeyError(MAIN_LIST_KEY)
+    return table_at
+
+
+def find_list(text, key, start=0):
+    """Indices just inside the '[' ... ']' of the array stored under "key":.
+    Raises KeyError when the column is absent."""
+    anchor = text.find(f'"{key}":', start)
+    if anchor == -1:
+        raise KeyError(key)
+    opening = text.find('[', anchor)
+    closing = text.find(']', opening)
+    return opening + 1, closing
+
+
+def column_rows(text, key, start=0):
+    """The comma-separated entries of the array under "key", stripped."""
+    opening, closing = find_list(text, key, start)
+    body = text[opening:closing].strip()
+    if not body:
+        return []
+    return [piece.strip() for piece in body.split(',')]
+
+
+def push_value(text, key, value, start=0):
+    """Append <value> to the array under "key"; every other byte is preserved."""
+    opening, closing = find_list(text, key, start)
+    glue = ',' if text[opening:closing].strip() else ''
+    return text[:closing] + glue + value + text[closing:]
+
+
+def house_state(packer, game_exe, slot):
+    """Classify the house in one save without changing it:
+    'yes'  - owns the property and the estate is no longer in the burnt-out state;
+    'part' - the property row exists but the estate is still burnt out;
+    'no'   - no house property row;
+    '?'    - the check did not complete."""
+    probe = Path(tempfile.gettempdir()) / f'jh-probe-{os.urandom(6).hex()}.jsav'
+    try:
+        ok, _ = run_packer(packer, ['unpack', str(game_exe), str(slot['ver'] / slot['data']), str(probe)],
+                           must_succeed=False)
+        if not ok or not probe.is_file():
+            return '?'
+        blob = probe.read_bytes()
+        if blob[:4] != b'JSAV':
+            return '?'
+        section_count = read_u32(blob, 8) + read_u32(blob, 12)
+        inventory_text = None
+        estate_burnt = False
+        for index in range(section_count):
+            record = 16 + 20 * index
+            offset, size = read_u32(blob, record + 12), read_u32(blob, record + 16)
+            text = blob[offset:offset + size].decode('latin-1')
+            if read_u32(blob, record) == INV_SECTION_HASH:
+                inventory_text = text
+            if ESTATE_BURNT in text:
+                estate_burnt = True
+        if inventory_text is None:
+            return '?'
+        anchor = row_table_anchor(inventory_text)
+        items = column_rows(inventory_text, ITEM_COL, anchor)
+        slot_ids = column_rows(inventory_text, SLOT_COL, anchor)
+        if len(items) != len(slot_ids):
+            return '?'
+        for item_id, slot_id in zip(items, slot_ids):
+            if item_id == HOUSE_PROPERTY and slot_id == SLOTID_PROPERTY:
+                return 'part' if estate_burnt else 'yes'
+        return 'no'
+    except Exception:
+        return '?'
+    finally:
+        probe.unlink(missing_ok=True)
+
+
+# ---------------------------------------------------------------------------
+# The edit itself.
+# ---------------------------------------------------------------------------
+
+def collect_id_pool(section_text, *column_keys):
+    """Every id listed in the int64_array pools of the given inventory columns.
+    The pools hold the ids the game has already handed out, so a freshly
+    allocated row id can be checked against them."""
+    ids = set()
+    for key in column_keys:
+        # The save writes each pool as  "<key>":{"$content":"int64_array","$data":[id, ...]}
+        # — that JSON shape is a save-format fact. The pattern is assembled from the
+        # literal head so the match stays anchored to the column key.
+        head = re.escape(f'"{key}":{{"$content":"int64_array","$data":[')
+        anchored = head + r'([^\]]*)' + r'\]'
+        for hit in re.finditer(anchored, section_text):
+            for piece in hit.group(1).split(','):
+                piece = piece.strip()
+                if piece:
+                    ids.add(int(piece))
+    return ids
+
+
+def apply_house_edit(input_jsav, output_jsav):
+    """Edit the decrypted save, returning a description of the changes, or None
+    if there was nothing to do."""
+    blob = input_jsav.read_bytes()
+    if blob[:4] != b'JSAV':
+        abort('this is not a JSAV save file')
+    count = read_u32(blob, 8) + read_u32(blob, 12)
+    entries = [list(struct.unpack_from('<5I', blob, 16 + 20 * i)) for i in range(count)]
+
+    # Split the container into its pieces: everything before the first section
+    # (the head), each section, the gaps between sections, and the 4-byte tail.
+    sections, gaps = [], []
+    for index in range(count):
+        record = 16 + 20 * index
+        offset, size = read_u32(blob, record + 12), read_u32(blob, record + 16)
+        sections.append(blob[offset:offset + size].decode('latin-1'))
+        if index + 1 < count:
+            next_offset = read_u32(blob, 16 + 20 * (index + 1) + 12)
+            gaps.append(blob[offset + size:next_offset].decode('latin-1'))
+    head = blob[:entries[0][3]].decode('latin-1')
+    last = entries[-1]
+    tail_at = last[3] + last[4]
+    tail = blob[tail_at:tail_at + 4].decode('latin-1')
+    if tail != ']\r\n}':
+        abort('unexpected container ending - the save layout is not recognized')
+
+    inv_index = next((i for i in range(count) if entries[i][0] == INV_SECTION_HASH), -1)
+    if inv_index < 0:
+        abort('no inventory section in this save')
+    inv = sections[inv_index]
+
+    try:
+        anchor = row_table_anchor(inv)
+    except KeyError as missing:
+        abort(f'the inventory text has no {missing.args[0]!r} wrapper')
+
+    try:
+        guids = column_rows(inv, GUID_COL, anchor)
+        items = column_rows(inv, ITEM_COL, anchor)
+        slot_rows = column_rows(inv, SLOT_COL, anchor)
+        extra_lengths = {key: len(column_rows(inv, key, anchor))
+                         for key in (PARENT_COL, QTY_COL, FLAG_COL)}
+    except KeyError as missing:
+        abort(f'the inventory text has no {missing.args[0]!r} column')
+    lengths = [len(guids), len(items), len(slot_rows), *extra_lengths.values()]
+    if len(set(lengths)) != 1:
+        abort('inventory column lengths disagree')
+
+    owns_house = any(item_id == HOUSE_PROPERTY and slot_id == SLOTID_PROPERTY
+                     for item_id, slot_id in zip(items, slot_rows))
+    storage_hits = [gid for item_id, gid in zip(items, guids) if item_id == PROPERTY_STORAGE]
+
+    # Post-Chapter 1 gate. Look for the burnt-out estate entry directly
+    # instead of assuming the first section that mentions the estate key is the
+    # one in the burnt state. Only a save in that state is edited.
+    burnt_index = next((i for i in range(count) if ESTATE_BURNT in sections[i]), None)
+    any_key_index = next((i for i in range(count) if ESTATE_KEY in sections[i]), None)
+    if burnt_index is None:
+        if any_key_index is None:
+            abort('this save has no Jason\'s House estate entry (0x4fdf20e8) - it is not a '
+                  'post-Chapter 1 save (the house is not burnt out / lost in it). Pick a '
+                  'save from after Chapter 1.')
+        if owns_house:
+            say('')
+            say('This save already owns Jason\'s House - there is nothing to change.')
+        else:
+            say('')
+            say('The Jason\'s House estate entry in this save is not in the burnt-out state '
+                '(its ownership flag is not 0). Nothing to do; no save was changed.')
+        return None
+    estate_index = burnt_index
+
+    changes = []
+    if not owns_house:
+        if len(storage_hits) != 1:
+            abort(f'property_storage appears {len(storage_hits)} times in the inventory '
+                  '(expected exactly once)')
+        storage_guid = int(storage_hits[0])
+        taken = collect_id_pool(inv, GUID_COL, PARENTS_COL)
+        high = storage_guid >> 32
+        highest_low = max((gid & MASK32 for gid in taken if gid >> 32 == high), default=-1)
+        low = highest_low + ID_GAP
+        if low + 2 > MASK32:
+            abort('the id space below the storage GUID is exhausted - cannot allocate three row ids')
+        fresh_ids = [(high << 32) | (low + step) for step in range(3)]
+        house_guid, parking_guid, garage_guid = fresh_ids
+        for fresh in fresh_ids:
+            if fresh in taken:
+                abort('an allocated row id is unexpectedly present in the pools')
+        # The three rows hang off each other, as every Chapter 1 save has them:
+        # the property under property_storage, the parking container under the
+        # property, the garage under the parking container. The parents pool
+        # lists the new rows in that order.
+        parent_pool = column_rows(inv, PARENTS_COL, anchor)
+        storage_text = str(storage_guid)
+        if storage_text in parent_pool:
+            property_parent = parent_pool.index(storage_text)
+            next_free = len(parent_pool)
+        else:
+            inv = push_value(inv, PARENTS_COL, storage_text, anchor)
+            property_parent = len(parent_pool)
+            next_free = property_parent + 1
+        parking_parent, garage_parent = next_free, next_free + 1
+        for fresh in fresh_ids:
+            inv = push_value(inv, PARENTS_COL, str(fresh), anchor)
+        first_row = len(guids)
+        new_rows = (
+            (house_guid, property_parent, HOUSE_PROPERTY, SLOTID_PROPERTY),
+            (parking_guid, parking_parent, PARKING_CONTAINER, PARKING_SLOT),
+            (garage_guid, garage_parent, GARAGE_CONTAINER, GARAGE_SLOT),
+        )
+        for position, (guid, parent, item_id, slot_id) in enumerate(new_rows):
+            inv = push_value(inv, GUID_COL, str(guid), anchor)
+            inv = push_value(inv, PARENT_COL, str(parent), anchor)
+            inv = push_value(inv, ITEM_COL, item_id, anchor)
+            inv = push_value(inv, SLOT_COL, slot_id, anchor)
+            inv = push_value(inv, QTY_COL, '1', anchor)
+            inv = push_value(inv, FLAG_COL, 'false', anchor)
+            inv = push_value(inv, ITEMS_COL, str(((first_row + position) << 4) | 1), anchor)
+        sections[inv_index] = inv
+        changes.append('inventory rows added for the house property, its parking container '
+                       'and its garage')
+
+    if ESTATE_BURNT_OLD in sections[estate_index]:
+        sections[estate_index] = sections[estate_index].replace(ESTATE_BURNT_OLD, ESTATE_BURNT_NEW)
+        changes.append('estate ownership flag flipped')
+    else:
+        abort('the estate entry is in the burnt-out state but column 0x8c060170 is not 1 - '
+              'unexpected layout, leaving it alone.')
+
+    # Rebuild the JSAV container.
+    body = head
+    for index in range(count):
+        entries[index][3] = len(body)
+        entries[index][4] = len(sections[index])
+        body += sections[index]
+        if index + 1 < count:
+            body += gaps[index]
+    body += tail
+    # Trailer: 2 bytes plus zero padding that brings (payload + 2) up to the
+    # next 16-byte boundary.
+    payload_span = len(body) + 2
+    out = bytearray((body + '\0' * (2 + (-payload_span) % 16)).encode('latin-1'))
+    for index in range(count):
+        for field in range(5):
+            struct.pack_into('<I', out, 16 + 20 * index + 4 * field, entries[index][field])
+    output_jsav.write_bytes(out)
+    return ', '.join(changes)
+
+
+def file_digest(path):
+    digest = hashlib.sha256()
+    with open(path, 'rb') as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+# ---------------------------------------------------------------------------
+# Main.
+# ---------------------------------------------------------------------------
+
+def own_process_tree():
+    """This tool's pid plus every ancestor pid. The command line that started
+    the tool carries the game's path (e.g. via --game) and must not count as
+    the game itself running."""
+    pids = set()
+    current = os.getpid()
+    for _ in range(64):
+        pids.add(current)
+        try:
+            # /proc/<pid>/stat: "pid (comm) state ppid ..."; comm may contain
+            # spaces and parentheses, so split after the last ')'.
+            fields_after_comm = Path(f'/proc/{current}/stat').read_text().rsplit(')', 1)[1].split()
+            parent = int(fields_after_comm[1])
+        except (OSError, IndexError, ValueError):
+            break
+        if parent <= 1 or parent in pids:
+            break
+        current = parent
+    return pids
+
+
+def running_game_process():
+    """Return the command line of a running game process, or None. Any
+    process whose command line mentions the game executable or VODKA counts,
+    except this tool's own process tree."""
+    mine = own_process_tree()
+    for proc in Path('/proc').iterdir():
+        if not proc.name.isdigit() or int(proc.name) in mine:
+            continue
+        try:
+            blob = (proc.joinpath('cmdline').read_bytes().decode('utf-8', 'replace') + ' ' +
+                    proc.joinpath('comm').read_text(encoding='utf-8', errors='replace')).lower()
+        except OSError:
+            continue
+        if 'game_scarlett_master' in blob or 'vodka' in blob:
+            return blob.strip()
+    return None
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description='Hand Jason\'s House back to a GTA VI story save as an owned safehouse (Linux / PengVIn).')
+    parser.add_argument('--slot', default='', help='story save to edit, e.g. SARC0012')
+    parser.add_argument('--game', default='', help=f'{GAME_EXE_NAME} or the folder containing it')
+    parser.add_argument('--data', default='',
+                        help='folder containing 7952987A/saves (PengVIn: ~/.local/share/PengVIn/saves)')
+    parser.add_argument('--packer', default='', help='jh-savepack binary')
+    parser.add_argument('--keep-work', action='store_true', help='keep the temporary work folder')
+    parser.add_argument('--yes', action='store_true',
+                        help='non-interactive: pick the newest save without the house')
+    args = parser.parse_args()
+
+    busy = running_game_process()
+    if busy:
+        abort(f'{busy} is running - close the game first.')
+
+    data_dir = args.data
+    game = args.game
+    asked = False
+    if not data_dir:
+        candidates = data_dirs_with_saves()
+        if len(candidates) == 1:
+            data_dir = str(candidates[0][0])
+        elif len(candidates) > 1:
+            say('Several folders with GTA VI saves were found, most recent first:')
+            for position, (folder, mtime) in enumerate(candidates, 1):
+                say(f'  {position}. {folder}   (last save {datetime.fromtimestamp(mtime):%Y-%m-%d %H:%M})')
+            if args.yes:
+                choice = 0
+            else:
+                answer = input('Press Enter for option 1 (your most recent save) or type a different number: ').strip()
+                typed = typed_number(answer, len(candidates))
+                choice = typed if typed is not None else 0
+            data_dir = str(candidates[choice][0])
+    if not data_dir:
+        if not sys.stdin.isatty():
+            abort('no save folder found - point the tool at it with --data <folder containing 7952987A/saves>')
+        data_dir = input('PengVIn data directory -- the folder holding 7952987A/saves, '
+                         'usually ~/.local/share/PengVIn/saves: ').strip()
+        asked = True
+    data_path = Path(data_dir).expanduser()
+    saves_root = data_path / TITLE_ID / 'saves'
+    if not saves_root.is_dir():
+        abort(f'there are no saves under {saves_root}')
+
+    if not game:
+        remembered = load_remembered()
+        sources = ([str(remembered['game'])] if remembered and remembered.get('game') else [])
+        sources.append(game_path_from_config())
+        for source in sources:
+            resolved = resolve_game_exe(source)
+            if resolved:
+                game = str(resolved)
+                break
+    if not game:
+        if not sys.stdin.isatty():
+            abort(f'cannot locate the game executable - give --game <path to {GAME_EXE_NAME}>')
+        game = input(f'Path to {GAME_EXE_NAME}: ').strip()
+        asked = True
+    game_path = resolve_game_exe(game)
+    if not game_path:
+        abort(f'the game executable could not be found: {game}')
+    if asked:
+        try:
+            PATHS_MEMORY_FILE.write_text(json.dumps({'data': str(data_path), 'game': str(game_path)}),
+                                         encoding='utf-8')
+        except OSError:
+            pass
+
+    packer = find_packer(args.packer)
+    say(f'Save folder    : {saves_root}')
+    say(f'Game executable: {game_path}')
+    say(f'Save packer    : {packer}')
+
+    slots = list_save_slots(saves_root)
+    if not slots:
+        abort('no story saves were found')
+
+    if not args.slot:
+        say('')
+        print(f'Scanning your {len(slots)} saves for existing house ownership', end='', flush=True)
+        for s in slots:
+            s['house'] = house_state(packer, game_path, s)
+            print('.', end='', flush=True)
+        print('\n')
+        say('Story saves found:')
+        green = '\033[32m' if sys.stdout.isatty() else ''
+        reset = '\033[0m' if green else ''
+        for i, s in enumerate(slots, 1):
+            mark = {'yes': '[already owns it]', 'part': '[listed, estate still burnt out]',
+                    '?': '[unknown]'}.get(s['house'], '')
+            line = (f'  {i:2}. {s["name"]}  {s["title"]:<40} {s["pct"]:5.1f}%  '
+                    f'{s["time"]:%Y-%m-%d %H:%M}  {mark}')
+            say(green + line + reset if s['house'] == 'yes' else line)
+        say('')
+        say('Note: on startup the game loads the newest save (usually the autosave). '
+            'Select that one here, or select any save and load it later from the '
+            'in-game Load menu.')
+        if args.yes:
+            candidates = [s for s in sorted(slots, key=lambda s: -s['time'].timestamp())
+                          if s['house'] != 'yes']
+            if not candidates:
+                abort('all listed saves already own the house')
+            s = candidates[0]
+        else:
+            if not sys.stdin.isatty():
+                abort('no save selected - rerun with --slot SARC#### or --yes')
+            pick = input('Which save should get Jason\'s House? Type its number: ').strip()
+            typed = typed_number(pick, len(slots))
+            if typed is None:
+                abort('that number is not on the list')
+            s = slots[typed]
+    else:
+        s = next((x for x in slots if x['name'] == args.slot), None)
+        if not s:
+            abort(f'there is no story save called {args.slot}')
+    say(f"Save: {s['name']}  {s['title']}  ({s['ver']})")
+
+    # Work folder, backup, edit, verify, publish as a new version.
+    stamp = datetime.now().strftime('%Y%m%d-%H%M%S')
+    work = Path(tempfile.mkdtemp(prefix=f'JasonsHouse-{stamp}-'))
+    staging = None  # hidden staging folder; removed below if we die before publishing
+    try:
+        docs = Path.home() / 'Documents'
+        if not docs.is_dir():
+            docs = Path.home()
+        backup = docs / 'JasonsHouse-backups' / f'saves-{stamp}'
+        say(f'Copying all saves to {backup} ...')
+        shutil.copytree(saves_root, backup)
+        if not (backup / s['dir'].parent.parent.name).is_dir():
+            abort('the backup copy came out incomplete')
+
+        old_data = s['ver'] / s['data']
+        old_head = s['ver'] / s['head']
+        in_jsav, out_jsav = work / 'in.jsav', work / 'out.jsav'
+        say('Decrypting with the save packer...')
+        run_packer(packer, ['unpack', str(game_path), str(old_data), str(in_jsav)])
+
+        say('Editing...')
+        changes = apply_house_edit(in_jsav, out_jsav)
+        if changes is None:
+            sys.exit(0)  # nothing to do; the finally below removes the work folder
+        say('Applied changes: ' + changes)
+
+        # Re-encrypt, verify the round trip, then publish as a new version.
+        new_data, new_head, back_jsav = work / 'new0', work / 'new1', work / 'back.jsav'
+        say('Re-encrypting the edited save...')
+        run_packer(packer, ['pack', str(game_path), str(out_jsav), str(old_data), str(old_head),
+                            str(new_data), str(new_head)])
+        run_packer(packer, ['unpack', str(game_path), str(new_data), str(back_jsav)])
+        if file_digest(out_jsav) != file_digest(back_jsav):
+            abort('the re-encrypted save failed its read-back comparison')
+        say('Read-back check: bytes are identical.')
+
+        # Build the new version folder in a hidden staging folder and rename it
+        # into place only after the checksum passes, so the saves folder never
+        # contains a half-written version.
+        highest = 0
+        for child in s['dir'].iterdir():
+            if child.is_dir():
+                parsed = parse_version_dir(child.name)
+                if parsed:
+                    highest = max(highest, parsed[0])
+        nn = highest + 1
+        staging = s['dir'] / f'.staging-{stamp}'
+        final = s['dir'] / f'v{nn}'
+        staging.mkdir()
+        for f in s['ver'].iterdir():
+            if f.is_file():
+                shutil.copy2(f, staging / f.name)
+        shutil.copy2(new_data, staging / s['data'])
+        shutil.copy2(new_head, staging / s['head'])
+        if file_digest(staging / s['data']) != file_digest(new_data):
+            shutil.rmtree(staging, ignore_errors=True)
+            staging = None
+            abort('the staged copy failed its checksum - nothing was published')
+        staging.rename(final)
+        staging = None
+        say('')
+        say(f"Finished. {s['name']} now owns Jason's House. New version: {final}")
+        say(f"Start the game and load '{s['title']}'. To undo, delete the new folder "
+            f"{final.name} - version {s['ver'].name} is untouched -")
+        say(f'or restore the backup from {backup}.')
+    finally:
+        # Success, abort() or an exception: leave no debris behind - the work
+        # folder (unless --keep-work) and the staging folder, if we died before
+        # the rename.
+        if not args.keep_work:
+            shutil.rmtree(work, ignore_errors=True)
+        if staging is not None and staging.is_dir():
+            shutil.rmtree(staging, ignore_errors=True)
+
+
+if __name__ == '__main__':
+    main()

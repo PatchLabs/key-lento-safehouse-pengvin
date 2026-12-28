@@ -1,0 +1,17 @@
+[package]
+name = "jasons-house"
+description = "Jason's House safehouse: PengVIn bridge package that stages the mod's Luau script into VISE"
+version = "1.3.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+pengvin-mod = { workspace = true }
+vise-bridge = { workspace = true }
+
+[lints]
+workspace = true
