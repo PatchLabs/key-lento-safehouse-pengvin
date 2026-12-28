@@ -13,9 +13,6 @@ together: the script clears the burnt-out look inside and out, while the ownersh
 property back to your save so the game's own safehouse system provides it — map icon, bed and
 wardrobe.
 
-Optional: with the GTA VI disc golf mod installed the script also places a basket and a disc in
-the yard; without that mod they just don't appear.
-
 ## How it works
 
 - **Ownership (save edit):** `tools/Own-JasonsHouse.py` flips the house's estate ownership flag and
@@ -28,8 +25,6 @@ the yard; without that mod they just don't appear.
 - **Safehouse function:** comes from the game itself — once the tool has handed the property back,
   the native safehouse system provides the map icon, bed and wardrobe. The script adds none of
   these itself.
-- **Yard disc golf (optional):** if the GTA VI disc golf mod is installed, the script asks its
-  spawner plugin for a basket and a disc in the yard.
 
 ## Disabling & removal
 
@@ -96,7 +91,7 @@ vise-bridge/                vendored VISE registration bridge crate
 key-lento/
   mod.toml                  PengVIn mod manifest (requires = ["vise"])
   src/lib.rs                bridge (GenericViseMod, NAME = "key-lento")
-  scripts/key_lento_safehouse.luau   the mod: IPL restore + interior sets + yard disc golf
+  scripts/key_lento_safehouse.luau   the mod: IPL restore + interior set repair
 tools/
   Own-JasonsHouse.py        save-ownership tool (estate flag + inventory property)
   jh-savepack, source/      GPL-3.0 save packer (decrypt/encrypt with your game exe)
